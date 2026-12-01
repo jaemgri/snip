@@ -1,11 +1,18 @@
 # snip
 
+[![CI / Deploy](https://github.com/jaemgri/snip/actions/workflows/deploy.yml/badge.svg)](https://github.com/jaemgri/snip/actions/workflows/deploy.yml)
+
 A serverless link shortener with click analytics, built on AWS with TypeScript and CDK.
-Sign in, shorten a link, share it, and see who clicked: device, browser, OS, where they came from, and when.
+Sign in, shorten a link, share it, and see who clicked: device, browser, OS, country, where they came from, and when.
+
+**Live demo:** https://d1cvf18zny9yi9.cloudfront.net (sign up with your email; it sends a verification code)
+
+![Dashboard](docs/screenshots/dashboard.png)
+<sub>Screenshot uses sample data.</sub>
 
 ```
                  ┌──────────── redirect path (fast) ────────────┐
-Visitor ──▶ API Gateway ──▶ Redirect Lambda ──▶ DynamoDB (lookup + counter, one call)
+Visitor ──▶ CloudFront ──▶ API Gateway ──▶ Redirect Lambda ──▶ DynamoDB (lookup + counter, one call)
                                     │
                                     └──▶ Firehose ──▶ S3 clicks/dt=YYYY-MM-DD/ ──▶ Athena
                                                                                       ▲
@@ -25,11 +32,11 @@ Dashboard (React, S3 + CloudFront) ──▶ API Gateway + Cognito JWT ──▶
 
 | Layer | Services |
 | --- | --- |
-| Redirects | API Gateway (HTTP API), Lambda (Node 22, ARM64), DynamoDB |
+| Redirects | CloudFront, API Gateway (HTTP API), Lambda (Node 22, ARM64), DynamoDB |
 | Analytics | Kinesis Data Firehose, S3, Glue Data Catalog, Athena |
 | Auth | Cognito user pool, hosted sign-in, JWT authorizer on API Gateway |
 | Frontend | React + TypeScript + Vite, Recharts, served from private S3 via CloudFront (OAC) |
-| Tooling | AWS CDK (TypeScript), Vitest |
+| Tooling | AWS CDK (TypeScript), Vitest, GitHub Actions (OIDC), k6 |
 
 ## Design decisions
 
@@ -43,6 +50,8 @@ Dashboard (React, S3 + CloudFront) ──▶ API Gateway + Cognito JWT ──▶
 - **Owner-scoped data.** Links store the Cognito user id. Listing uses a `byOwner` GSI (no scans), and other users' links return 404, so codes can't be probed.
 - **Least-privilege IAM.** Each Lambda gets only the actions it uses (e.g. the redirect Lambda can `UpdateItem` and `PutRecord`, nothing else).
 - **Runtime config.** The dashboard reads `config.json`, which CDK writes at deploy time, so the same build works in any AWS account.
+- **CloudFront in front of redirects, with caching off.** Every click still reaches the Lambda (so it's counted), but visitors connect to a nearby edge, and CloudFront adds the visitor's country. A custom origin request policy forwards only `User-Agent`, `Referer` and `CloudFront-Viewer-Country`, never `Host`, which API Gateway needs for itself.
+- **Keyless CI/CD.** GitHub Actions gets temporary AWS credentials through OIDC. The deploy role trusts only `repo:jaemgri/snip:ref:refs/heads/main`, can only assume the CDK bootstrap roles, and lives in its own stack so the app can't change who deploys it.
 - **Lazy-loaded charts.** The chart library is split into its own bundle and only loads when a link is opened.
 
 ## API
@@ -55,6 +64,20 @@ Dashboard (React, S3 + CloudFront) ──▶ API Gateway + Cognito JWT ──▶
 | `DELETE` | `/links/{code}` | JWT | Delete one of your links |
 | `GET` | `/links/{code}/stats?days=30` | JWT | Daily clicks + breakdowns (Athena) |
 
+## Load test
+
+[k6](https://k6.io) script in `loadtest/redirect.js`: 15s warm-up, then 60s at a constant 40 requests/second against the redirect path (under the API's 50 req/s throttle). k6 is detected as a bot, so test traffic doesn't pollute the dashboard.
+
+| Metric | Result |
+| --- | --- |
+| Requests | _fill in_ |
+| Error rate | _fill in_ |
+| p50 latency | _fill in_ |
+| p95 latency | _fill in_ |
+| p99 latency | _fill in_ |
+
+<sub>Measured from Tokyo to ap-southeast-2 (Sydney) through CloudFront.</sub>
+
 ## Run it
 
 ```bash
@@ -65,6 +88,22 @@ npm run deploy         # builds the dashboard, then deploys everything
 ```
 
 Open the `DashboardUrl` from the deploy output, create an account, and start snipping.
+
+### Continuous deployment (GitHub Actions)
+
+```bash
+npm run deploy:ci        # once, from your laptop: creates the GitHub OIDC role
+gh variable set AWS_DEPLOY_ROLE_ARN --body "<DeployRoleArn output>"
+gh variable set AWS_REGION --body "ap-southeast-2"
+```
+
+After that, every pull request runs the tests and every push to `main` deploys.
+
+### Custom short domain (optional)
+
+1. Request a certificate for your domain in **ACM in us-east-1** (CloudFront only accepts certificates from there) and validate it with the DNS record ACM gives you.
+2. Put the domain and certificate ARN in `cdk.json` under `context` (`domainName`, `certificateArn`) and deploy.
+3. At your domain registrar, point the domain at the `LinksCloudFrontDomain` output (a CNAME, or an ALIAS/flattened record for a root domain).
 
 Local dashboard development against your deployed backend:
 
@@ -81,7 +120,9 @@ Tear everything down with `npx cdk destroy`.
 - [x] Redirects, custom aliases, click counter
 - [x] Click events → Firehose → S3 → Athena
 - [x] React dashboard with Cognito sign-in
-- [ ] Custom short domain + CloudFront in front of redirects (also fills in visitor country)
+- [x] CloudFront in front of redirects (visitor country)
+- [x] GitHub Actions deploy via OIDC (no stored AWS keys)
+- [x] k6 load test
+- [ ] Custom short domain
 - [ ] WAF rate limiting and Safe Browsing check on new links
-- [ ] GitHub Actions deploy via OIDC (no stored AWS keys)
-- [ ] k6 load test with latency numbers in this README
+- [ ] QR code for each link

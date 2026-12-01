@@ -1,6 +1,6 @@
 {
   "name": "snip",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Serverless link shortener with click analytics on AWS",
   "scripts": {
@@ -9,8 +9,10 @@
     "build:web": "npm --prefix web install && npm --prefix web run build",
     "dev:web": "npm --prefix web run dev",
     "synth": "cdk synth",
-    "deploy": "npm run build:web && cdk deploy",
-    "destroy": "cdk destroy"
+    "deploy": "npm run build:web && cdk deploy SnipStack",
+    "destroy": "cdk destroy",
+    "deploy:ci": "cdk deploy SnipCiStack",
+    "loadtest": "k6 run loadtest/redirect.js"
   },
   "devDependencies": {
     "@aws-sdk/client-athena": "^3.1182.0",

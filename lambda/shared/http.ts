@@ -15,5 +15,6 @@ export function ownerOf(event: AuthedEvent): string {
   return sub;
 }
 
+/** Short links use the CloudFront (or custom) domain when configured, otherwise the API's own domain. */
 export const shortUrlFor = (event: { requestContext: { domainName: string } }, code: string) =>
-  `https://${event.requestContext.domainName}/${code}`;
+  `${process.env.SHORT_BASE_URL ?? `https://${event.requestContext.domainName}`}/${code}`;

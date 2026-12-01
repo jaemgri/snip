@@ -16,6 +16,7 @@ const UA = {
   ipad: "Mozilla/5.0 (iPad; CPU OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1",
   slackbot: "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)",
   curl: "curl/8.7.1",
+  k6: "k6/1.4.0 (https://k6.io/)",
 };
 
 describe("parseUserAgent", () => {
@@ -28,6 +29,7 @@ describe("parseUserAgent", () => {
     [UA.ipad, "tablet", "Safari", "iOS"],
     [UA.slackbot, "bot", "other", "other"],
     [UA.curl, "bot", "curl", "other"],
+    [UA.k6, "bot", "k6", "other"],
   ])("%s", (ua, device, browser, os) => {
     expect(parseUserAgent(ua)).toEqual({ device, browser, os });
   });

@@ -15,7 +15,7 @@ export interface ClickEvent {
 export function parseUserAgent(ua: string | undefined): Pick<ClickEvent, "device" | "browser" | "os"> {
   if (!ua) return { device: "unknown", browser: "unknown", os: "unknown" };
 
-  const device: ClickEvent["device"] = /bot|crawl|spider|slurp|facebookexternalhit|preview|curl|wget/i.test(ua)
+  const device: ClickEvent["device"] = /bot|crawl|spider|slurp|facebookexternalhit|preview|curl|wget|k6\//i.test(ua)
     ? "bot"
     : /ipad|tablet/i.test(ua)
       ? "tablet"
@@ -38,7 +38,9 @@ export function parseUserAgent(ua: string | undefined): Pick<ClickEvent, "device
               ? "Safari"
               : /curl/i.test(ua)
                 ? "curl"
-                : "other";
+                : /k6\//.test(ua)
+                  ? "k6"
+                  : "other";
 
   const os = /iPhone|iPad|iOS/.test(ua)
     ? "iOS"

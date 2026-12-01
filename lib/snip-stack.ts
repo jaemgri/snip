@@ -19,9 +19,14 @@ import * as origins from "aws-cdk-lib/aws-cloudfront-origins";
 import * as firehose from "aws-cdk-lib/aws-kinesisfirehose";
 import * as glue from "aws-cdk-lib/aws-glue";
 import * as athena from "aws-cdk-lib/aws-athena";
+import * as acm from "aws-cdk-lib/aws-certificatemanager";
 
 export interface SnipStackProps extends cdk.StackProps {
   alertEmail?: string;
+  /** Optional custom short domain, e.g. "snp.to". Needs certificateArn too. */
+  domainName?: string;
+  /** ACM certificate for domainName. CloudFront requires it to be in us-east-1. */
+  certificateArn?: string;
 }
 
 const ATHENA_WORKGROUP = "snip";
@@ -213,6 +218,7 @@ export class SnipStack extends cdk.Stack {
     const redirectFn = makeFn("RedirectFn", "redirect.ts", {
       ...tableEnv,
       CLICK_STREAM_NAME: clickStream.deliveryStreamName,
+      DASHBOARD_URL: siteUrl, // visiting the bare short domain goes to the dashboard
     });
     const statsFn = makeFn(
       "StatsFn",
@@ -282,10 +288,51 @@ export class SnipStack extends cdk.Stack {
     route("/links/{code}", apigw.HttpMethod.DELETE, deleteLinkFn, "DeleteLinkInt", true);
     route("/links/{code}/stats", apigw.HttpMethod.GET, statsFn, "StatsInt", true);
     route("/{code}", apigw.HttpMethod.GET, redirectFn, "RedirectInt", false); // public
+    route("/", apigw.HttpMethod.GET, redirectFn, "RootInt", false); // public, sends people to the dashboard
 
     // Basic abuse protection until WAF is added.
     const stage = api.defaultStage?.node.defaultChild as apigw.CfnStage;
     stage.defaultRouteSettings = { throttlingRateLimit: 50, throttlingBurstLimit: 100 };
+
+    // ---------- CloudFront in front of redirects ----------
+
+    // Visitors hit the nearest CloudFront edge instead of going straight to Sydney.
+    // CloudFront also tells us the visitor's country, which API Gateway alone can't.
+    const apiHost = cdk.Fn.select(2, cdk.Fn.split("/", api.apiEndpoint));
+    const linkHeaders = new cloudfront.OriginRequestPolicy(this, "LinkOriginRequestPolicy", {
+      comment: "snip redirects: pass visitor details through to the API",
+      // Not Host: API Gateway needs its own hostname.
+      headerBehavior: cloudfront.OriginRequestHeaderBehavior.allowList(
+        "User-Agent",
+        "Referer",
+        "CloudFront-Viewer-Country",
+      ),
+      queryStringBehavior: cloudfront.OriginRequestQueryStringBehavior.all(),
+      cookieBehavior: cloudfront.OriginRequestCookieBehavior.none(),
+    });
+
+    const customDomain = props.domainName && props.certificateArn ? props.domainName : undefined;
+    const linksCdn = new cloudfront.Distribution(this, "LinksDistribution", {
+      comment: "snip short links",
+      defaultBehavior: {
+        origin: new origins.HttpOrigin(apiHost),
+        viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+        // Never cache: every click has to reach the Lambda to be counted.
+        cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
+        originRequestPolicy: linkHeaders,
+        allowedMethods: cloudfront.AllowedMethods.ALLOW_GET_HEAD,
+      },
+      ...(customDomain
+        ? {
+            domainNames: [customDomain],
+            certificate: acm.Certificate.fromCertificateArn(this, "LinksCert", props.certificateArn!),
+          }
+        : {}),
+    });
+
+    const shortBaseUrl = customDomain ? `https://${customDomain}` : `https://${linksCdn.distributionDomainName}`;
+    createLinkFn.addEnvironment("SHORT_BASE_URL", shortBaseUrl);
+    listLinksFn.addEnvironment("SHORT_BASE_URL", shortBaseUrl);
 
     // ---------- Deploy the dashboard ----------
 
@@ -334,6 +381,11 @@ export class SnipStack extends cdk.Stack {
     }
 
     new cdk.CfnOutput(this, "DashboardUrl", { value: siteUrl });
+    new cdk.CfnOutput(this, "ShortLinkBaseUrl", { value: shortBaseUrl });
+    new cdk.CfnOutput(this, "LinksCloudFrontDomain", {
+      value: linksCdn.distributionDomainName,
+      description: "Point your custom domain's CNAME here",
+    });
     new cdk.CfnOutput(this, "ApiUrl", { value: api.apiEndpoint });
     new cdk.CfnOutput(this, "TableName", { value: links.tableName });
     new cdk.CfnOutput(this, "AnalyticsBucketName", { value: analyticsBucket.bucketName });

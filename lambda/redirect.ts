@@ -8,6 +8,7 @@ const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const firehose = new FirehoseClient({});
 const TABLE_NAME = process.env.TABLE_NAME!;
 const STREAM_NAME = process.env.CLICK_STREAM_NAME!;
+const DASHBOARD_URL = process.env.DASHBOARD_URL;
 
 const notFound: APIGatewayProxyResultV2 = {
   statusCode: 404,
@@ -49,7 +50,10 @@ async function logClick(event: APIGatewayProxyEventV2, code: string, status: num
 
 export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
   const code = event.pathParameters?.code;
-  if (!code) return notFound;
+  if (!code) {
+    // The bare short domain ("/") sends people to the dashboard.
+    return DASHBOARD_URL ? { statusCode: 302, headers: { location: DASHBOARD_URL } } : notFound;
+  }
 
   const url = await resolve(code);
   // Logged after the lookup so we know the status; Firehose PutRecord is ~10ms.
