@@ -215,11 +215,19 @@ export class SnipStack extends cdk.Stack {
     const createLinkFn = makeFn("CreateLinkFn", "create-link.ts", tableEnv);
     const listLinksFn = makeFn("ListLinksFn", "list-links.ts", tableEnv);
     const deleteLinkFn = makeFn("DeleteLinkFn", "delete-link.ts", tableEnv);
-    const redirectFn = makeFn("RedirectFn", "redirect.ts", { ...as before... }, 5, 1024);
-      ...tableEnv,
-      CLICK_STREAM_NAME: clickStream.deliveryStreamName,
-      DASHBOARD_URL: siteUrl, // visiting the bare short domain goes to the dashboard
-    });
+
+    const redirectFn = makeFn(
+      "RedirectFn",
+      "redirect.ts",
+      {
+        ...tableEnv,
+        CLICK_STREAM_NAME: clickStream.deliveryStreamName,
+        DASHBOARD_URL: siteUrl, // visiting the bare short domain goes to the dashboard
+      },
+      5,
+      1024, // more memory = more CPU = faster redirects
+    );
+
     const statsFn = makeFn(
       "StatsFn",
       "stats.ts",
