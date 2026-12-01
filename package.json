@@ -1,16 +1,19 @@
 {
   "name": "snip",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Serverless link shortener with click analytics on AWS",
   "scripts": {
     "build": "tsc --noEmit",
     "test": "vitest run",
+    "build:web": "npm --prefix web install && npm --prefix web run build",
+    "dev:web": "npm --prefix web run dev",
     "synth": "cdk synth",
-    "deploy": "cdk deploy",
+    "deploy": "npm run build:web && cdk deploy",
     "destroy": "cdk destroy"
   },
   "devDependencies": {
+    "@aws-sdk/client-athena": "^3.1182.0",
     "@aws-sdk/client-dynamodb": "^3.700.0",
     "@aws-sdk/client-firehose": "^3.1180.0",
     "@aws-sdk/lib-dynamodb": "^3.700.0",

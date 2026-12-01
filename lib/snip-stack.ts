@@ -1,3 +1,4 @@
+import * as fs from "fs";
 import * as path from "path";
 import * as cdk from "aws-cdk-lib";
 import { Construct } from "constructs";
@@ -5,10 +6,16 @@ import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as nodejs from "aws-cdk-lib/aws-lambda-nodejs";
 import * as logs from "aws-cdk-lib/aws-logs";
+import * as iam from "aws-cdk-lib/aws-iam";
 import * as apigw from "aws-cdk-lib/aws-apigatewayv2";
 import { HttpLambdaIntegration } from "aws-cdk-lib/aws-apigatewayv2-integrations";
+import { HttpUserPoolAuthorizer } from "aws-cdk-lib/aws-apigatewayv2-authorizers";
+import * as cognito from "aws-cdk-lib/aws-cognito";
 import * as budgets from "aws-cdk-lib/aws-budgets";
 import * as s3 from "aws-cdk-lib/aws-s3";
+import * as s3deploy from "aws-cdk-lib/aws-s3-deployment";
+import * as cloudfront from "aws-cdk-lib/aws-cloudfront";
+import * as origins from "aws-cdk-lib/aws-cloudfront-origins";
 import * as firehose from "aws-cdk-lib/aws-kinesisfirehose";
 import * as glue from "aws-cdk-lib/aws-glue";
 import * as athena from "aws-cdk-lib/aws-athena";
@@ -17,16 +24,28 @@ export interface SnipStackProps extends cdk.StackProps {
   alertEmail?: string;
 }
 
+const ATHENA_WORKGROUP = "snip";
+const ATHENA_DATABASE = "snip_analytics";
+
 export class SnipStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: SnipStackProps = {}) {
     super(scope, id, props);
 
-    // One row per short link: { code, url, createdAt, clicks }
+    // ---------- Links table ----------
+
+    // One row per short link: { code, url, owner, createdAt, clicks }
     const links = new dynamodb.Table(this, "LinksTable", {
       partitionKey: { name: "code", type: dynamodb.AttributeType.STRING },
       billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
       // Portfolio project: `cdk destroy` removes everything. Use RETAIN for real data.
       removalPolicy: cdk.RemovalPolicy.DESTROY,
+    });
+
+    // "My links, newest first" without scanning the whole table.
+    links.addGlobalSecondaryIndex({
+      indexName: "byOwner",
+      partitionKey: { name: "owner", type: dynamodb.AttributeType.STRING },
+      sortKey: { name: "createdAt", type: dynamodb.AttributeType.STRING },
     });
 
     // ---------- Click analytics: Lambda → Firehose → S3 → Athena ----------
@@ -53,14 +72,14 @@ export class SnipStack extends cdk.Stack {
 
     const glueDb = new glue.CfnDatabase(this, "AnalyticsDb", {
       catalogId: this.account,
-      databaseInput: { name: "snip_analytics" },
+      databaseInput: { name: ATHENA_DATABASE },
     });
 
     // Partition projection: Athena works out the dt=YYYY-MM-DD folders itself,
     // so there's no crawler to run and no partitions to register.
     const clicksTable = new glue.CfnTable(this, "ClicksTable", {
       catalogId: this.account,
-      databaseName: "snip_analytics",
+      databaseName: ATHENA_DATABASE,
       tableInput: {
         name: "clicks",
         tableType: "EXTERNAL_TABLE",
@@ -97,7 +116,7 @@ export class SnipStack extends cdk.Stack {
 
     // A dedicated workgroup with a 1 GB scan cap per query, so a bad query can't run up a bill.
     new athena.CfnWorkGroup(this, "AthenaWorkGroup", {
-      name: "snip",
+      name: ATHENA_WORKGROUP,
       recursiveDeleteOption: true,
       workGroupConfiguration: {
         enforceWorkGroupConfiguration: true,
@@ -106,65 +125,191 @@ export class SnipStack extends cdk.Stack {
       },
     });
 
-    // ---------- Links API ----------
+    // ---------- Dashboard hosting: private S3 bucket behind CloudFront ----------
 
-    const fnDefaults: Partial<nodejs.NodejsFunctionProps> = {
-      runtime: lambda.Runtime.NODEJS_22_X,
-      architecture: lambda.Architecture.ARM_64, // cheaper than x86
-      memorySize: 256,
-      timeout: cdk.Duration.seconds(5),
-      environment: { TABLE_NAME: links.tableName },
-      bundling: { minify: true, sourceMap: true },
-    };
-
-    const createLinkFn = new nodejs.NodejsFunction(this, "CreateLinkFn", {
-      ...fnDefaults,
-      entry: path.join(__dirname, "../lambda/create-link.ts"),
-      logGroup: new logs.LogGroup(this, "CreateLinkLogs", {
-        retention: logs.RetentionDays.TWO_WEEKS,
-        removalPolicy: cdk.RemovalPolicy.DESTROY,
-      }),
+    const siteBucket = new s3.Bucket(this, "SiteBucket", {
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      encryption: s3.BucketEncryption.S3_MANAGED,
+      enforceSSL: true,
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+      autoDeleteObjects: true,
     });
 
-    const redirectFn = new nodejs.NodejsFunction(this, "RedirectFn", {
-      ...fnDefaults,
-      entry: path.join(__dirname, "../lambda/redirect.ts"),
-      environment: { TABLE_NAME: links.tableName, CLICK_STREAM_NAME: clickStream.deliveryStreamName },
-      logGroup: new logs.LogGroup(this, "RedirectLogs", {
-        retention: logs.RetentionDays.TWO_WEEKS,
-        removalPolicy: cdk.RemovalPolicy.DESTROY,
-      }),
+    const site = new cloudfront.Distribution(this, "SiteDistribution", {
+      comment: "snip dashboard",
+      defaultBehavior: {
+        // Origin Access Control: only CloudFront can read the bucket.
+        origin: origins.S3BucketOrigin.withOriginAccessControl(siteBucket),
+        viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+      },
+      defaultRootObject: "index.html",
+      // Single-page app: unknown paths serve index.html and React handles routing.
+      errorResponses: [403, 404].map((httpStatus) => ({
+        httpStatus,
+        responseHttpStatus: 200,
+        responsePagePath: "/index.html",
+        ttl: cdk.Duration.seconds(0),
+      })),
+    });
+    const siteUrl = `https://${site.distributionDomainName}`;
+
+    // ---------- Auth: Cognito user pool with the hosted sign-in page ----------
+
+    const userPool = new cognito.UserPool(this, "UserPool", {
+      userPoolName: "snip-users",
+      selfSignUpEnabled: true,
+      signInAliases: { email: true },
+      autoVerify: { email: true },
+      passwordPolicy: { minLength: 8, requireSymbols: false },
+      accountRecovery: cognito.AccountRecovery.EMAIL_ONLY,
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
 
-    // Least privilege: create can only write, redirect can only update.
+    const userPoolDomain = userPool.addDomain("UserPoolDomain", {
+      cognitoDomain: { domainPrefix: `snip-${this.account}` },
+    });
+
+    const redirectUris = [`${siteUrl}/`, "http://localhost:5173/"];
+    const webClient = userPool.addClient("WebClient", {
+      generateSecret: false, // browser apps can't keep secrets; PKCE protects the code exchange
+      oAuth: {
+        flows: { authorizationCodeGrant: true },
+        scopes: [cognito.OAuthScope.OPENID, cognito.OAuthScope.EMAIL, cognito.OAuthScope.PROFILE],
+        callbackUrls: redirectUris,
+        logoutUrls: redirectUris,
+      },
+      supportedIdentityProviders: [cognito.UserPoolClientIdentityProvider.COGNITO],
+      accessTokenValidity: cdk.Duration.hours(1),
+      idTokenValidity: cdk.Duration.hours(1),
+      refreshTokenValidity: cdk.Duration.days(30),
+      preventUserExistenceErrors: true,
+    });
+
+    const authorizer = new HttpUserPoolAuthorizer("CognitoAuthorizer", userPool, {
+      userPoolClients: [webClient],
+    });
+
+    // ---------- Lambdas ----------
+
+    const makeFn = (id: string, file: string, environment: Record<string, string>, timeoutSeconds = 5) =>
+      new nodejs.NodejsFunction(this, id, {
+        entry: path.join(__dirname, `../lambda/${file}`),
+        runtime: lambda.Runtime.NODEJS_22_X,
+        architecture: lambda.Architecture.ARM_64, // cheaper than x86
+        memorySize: 256,
+        timeout: cdk.Duration.seconds(timeoutSeconds),
+        environment,
+        bundling: { minify: true, sourceMap: true },
+        logGroup: new logs.LogGroup(this, `${id}Logs`.replace("FnLogs", "Logs"), {
+          retention: logs.RetentionDays.TWO_WEEKS,
+          removalPolicy: cdk.RemovalPolicy.DESTROY,
+        }),
+      });
+
+    const tableEnv = { TABLE_NAME: links.tableName };
+    const createLinkFn = makeFn("CreateLinkFn", "create-link.ts", tableEnv);
+    const listLinksFn = makeFn("ListLinksFn", "list-links.ts", tableEnv);
+    const deleteLinkFn = makeFn("DeleteLinkFn", "delete-link.ts", tableEnv);
+    const redirectFn = makeFn("RedirectFn", "redirect.ts", {
+      ...tableEnv,
+      CLICK_STREAM_NAME: clickStream.deliveryStreamName,
+    });
+    const statsFn = makeFn(
+      "StatsFn",
+      "stats.ts",
+      { ...tableEnv, ATHENA_WORKGROUP, ATHENA_DATABASE },
+      28, // Athena queries take a few seconds; API Gateway's own limit is 30s
+    );
+
+    // Least privilege: each function gets only the calls it makes.
     links.grant(createLinkFn, "dynamodb:PutItem");
+    links.grant(listLinksFn, "dynamodb:Query");
+    links.grant(deleteLinkFn, "dynamodb:DeleteItem");
     links.grant(redirectFn, "dynamodb:UpdateItem");
+    links.grant(statsFn, "dynamodb:GetItem");
     clickStream.grantPutRecords(redirectFn);
+
+    // Athena runs queries with the caller's permissions: it needs the workgroup,
+    // the Glue table definition, read access to clicks/ and write access for results.
+    statsFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["athena:StartQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults"],
+        resources: [this.formatArn({ service: "athena", resource: "workgroup", resourceName: ATHENA_WORKGROUP })],
+      }),
+    );
+    statsFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["glue:GetDatabase", "glue:GetTable", "glue:GetPartitions"],
+        resources: [
+          this.formatArn({ service: "glue", resource: "catalog" }),
+          this.formatArn({ service: "glue", resource: "database", resourceName: ATHENA_DATABASE }),
+          this.formatArn({ service: "glue", resource: "table", resourceName: `${ATHENA_DATABASE}/clicks` }),
+        ],
+      }),
+    );
+    analyticsBucket.grantRead(statsFn);
+    analyticsBucket.grantPut(statsFn, "athena-results/*");
+    statsFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["s3:GetBucketLocation", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"],
+        resources: [analyticsBucket.bucketArn, analyticsBucket.arnForObjects("athena-results/*")],
+      }),
+    );
+
+    // ---------- HTTP API ----------
 
     const api = new apigw.HttpApi(this, "SnipApi", {
       apiName: "snip",
       corsPreflight: {
-        allowOrigins: ["*"], // tighten to the dashboard domain later
-        allowMethods: [apigw.CorsHttpMethod.POST],
-        allowHeaders: ["content-type"],
+        // Tokens travel in the Authorization header (not cookies), so a wildcard origin is safe here.
+        allowOrigins: ["*"],
+        allowMethods: [apigw.CorsHttpMethod.GET, apigw.CorsHttpMethod.POST, apigw.CorsHttpMethod.DELETE],
+        allowHeaders: ["authorization", "content-type"],
+        maxAge: cdk.Duration.hours(1),
       },
     });
 
-    api.addRoutes({
-      path: "/links",
-      methods: [apigw.HttpMethod.POST],
-      integration: new HttpLambdaIntegration("CreateLinkInt", createLinkFn),
-    });
+    const route = (p: string, method: apigw.HttpMethod, fn: lambda.IFunction, id: string, authed: boolean) =>
+      api.addRoutes({
+        path: p,
+        methods: [method],
+        integration: new HttpLambdaIntegration(id, fn),
+        ...(authed ? { authorizer } : {}),
+      });
 
-    api.addRoutes({
-      path: "/{code}",
-      methods: [apigw.HttpMethod.GET],
-      integration: new HttpLambdaIntegration("RedirectInt", redirectFn),
-    });
+    route("/links", apigw.HttpMethod.POST, createLinkFn, "CreateLinkInt", true);
+    route("/links", apigw.HttpMethod.GET, listLinksFn, "ListLinksInt", true);
+    route("/links/{code}", apigw.HttpMethod.DELETE, deleteLinkFn, "DeleteLinkInt", true);
+    route("/links/{code}/stats", apigw.HttpMethod.GET, statsFn, "StatsInt", true);
+    route("/{code}", apigw.HttpMethod.GET, redirectFn, "RedirectInt", false); // public
 
     // Basic abuse protection until WAF is added.
     const stage = api.defaultStage?.node.defaultChild as apigw.CfnStage;
     stage.defaultRouteSettings = { throttlingRateLimit: 50, throttlingBurstLimit: 100 };
+
+    // ---------- Deploy the dashboard ----------
+
+    // The React app reads config.json at runtime, so the same build works in any account.
+    const webDist = path.join(__dirname, "../web/dist");
+    if (fs.existsSync(webDist)) {
+      new s3deploy.BucketDeployment(this, "DeploySite", {
+        destinationBucket: siteBucket,
+        sources: [
+          s3deploy.Source.asset(webDist),
+          s3deploy.Source.jsonData("config.json", {
+            apiUrl: api.apiEndpoint,
+            region: this.region,
+            userPoolId: userPool.userPoolId,
+            clientId: webClient.userPoolClientId,
+            cognitoDomain: userPoolDomain.baseUrl(),
+          }),
+        ],
+        distribution: site,
+        distributionPaths: ["/*"],
+      });
+    } else {
+      cdk.Annotations.of(this).addWarning("web/dist not found: run `npm run build:web` before deploying the dashboard.");
+    }
 
     if (props.alertEmail) {
       new budgets.CfnBudget(this, "MonthlyBudget", {
@@ -188,8 +333,12 @@ export class SnipStack extends cdk.Stack {
       });
     }
 
+    new cdk.CfnOutput(this, "DashboardUrl", { value: siteUrl });
     new cdk.CfnOutput(this, "ApiUrl", { value: api.apiEndpoint });
     new cdk.CfnOutput(this, "TableName", { value: links.tableName });
     new cdk.CfnOutput(this, "AnalyticsBucketName", { value: analyticsBucket.bucketName });
+    new cdk.CfnOutput(this, "UserPoolId", { value: userPool.userPoolId });
+    new cdk.CfnOutput(this, "UserPoolClientId", { value: webClient.userPoolClientId });
+    new cdk.CfnOutput(this, "CognitoDomain", { value: userPoolDomain.baseUrl() });
   }
 }

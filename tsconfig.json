@@ -11,6 +11,6 @@
     "noImplicitReturns": true,
     "types": ["node"]
   },
-  "include": ["bin", "lib", "lambda", "test"],
+  "include": ["bin", "lib", "lambda", "test", "vitest.config.ts"],
   "exclude": ["node_modules", "cdk.out"]
 }

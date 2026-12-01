@@ -1,20 +1,17 @@
-import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from "aws-lambda";
+import type { APIGatewayProxyResultV2 } from "aws-lambda";
 import { DynamoDBClient, ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, PutCommand } from "@aws-sdk/lib-dynamodb";
 import { generateCode, isValidAlias, normalizeUrl } from "./shared/links";
+import { type AuthedEvent, json, ownerOf, shortUrlFor } from "./shared/http";
 
 // Created once per container and reused across invocations (faster warm starts).
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const TABLE_NAME = process.env.TABLE_NAME!;
 const MAX_ATTEMPTS = 3;
 
-const json = (statusCode: number, body: unknown): APIGatewayProxyResultV2 => ({
-  statusCode,
-  headers: { "content-type": "application/json" },
-  body: JSON.stringify(body),
-});
+export async function handler(event: AuthedEvent): Promise<APIGatewayProxyResultV2> {
+  const owner = ownerOf(event);
 
-export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
   let body: { url?: unknown; alias?: unknown };
   try {
     body = JSON.parse(event.body ?? "{}");
@@ -34,17 +31,17 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
   const attempts = alias ? 1 : MAX_ATTEMPTS;
   for (let i = 0; i < attempts; i++) {
     const code = alias ?? generateCode();
+    const createdAt = new Date().toISOString();
     try {
       await db.send(
         new PutCommand({
           TableName: TABLE_NAME,
-          Item: { code, url, createdAt: new Date().toISOString(), clicks: 0 },
+          Item: { code, url, owner, createdAt, clicks: 0 },
           // Never overwrite an existing link.
           ConditionExpression: "attribute_not_exists(code)",
         }),
       );
-      const shortUrl = `https://${event.requestContext.domainName}/${code}`;
-      return json(201, { code, url, shortUrl });
+      return json(201, { code, url, createdAt, clicks: 0, shortUrl: shortUrlFor(event, code) });
     } catch (err) {
       if (!(err instanceof ConditionalCheckFailedException)) throw err;
       if (alias) return json(409, { error: "That alias is already taken" });
