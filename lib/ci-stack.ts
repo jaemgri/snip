@@ -32,7 +32,9 @@ export class CiStack extends cdk.Stack {
       assumedBy: new iam.WebIdentityPrincipal(provider.openIdConnectProviderArn, {
         StringEquals: {
           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-          "token.actions.githubusercontent.com:sub": `repo:${props.repo}:ref:refs/heads/${props.branch}`,
+          // GitHub's subject includes the owner and repo IDs, so a deleted or renamed repo
+          // can't be recreated by someone else to take over this role.
+          "token.actions.githubusercontent.com:sub": "repo:jaemgri@215958633/snip@1477771875:ref:refs/heads/main",
         },
       }),
     });
