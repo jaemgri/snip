@@ -51,7 +51,7 @@ Dashboard (React, S3 + CloudFront) ──▶ API Gateway + Cognito JWT ──▶
 - **Least-privilege IAM.** Each Lambda gets only the actions it uses (e.g. the redirect Lambda can `UpdateItem` and `PutRecord`, nothing else).
 - **Runtime config.** The dashboard reads `config.json`, which CDK writes at deploy time, so the same build works in any AWS account.
 - **CloudFront in front of redirects, with caching off.** Every click still reaches the Lambda (so it's counted), but visitors connect to a nearby edge, and CloudFront adds the visitor's country. A custom origin request policy forwards only `User-Agent`, `Referer` and `CloudFront-Viewer-Country`, never `Host`, which API Gateway needs for itself.
-- **Keyless CI/CD.** GitHub Actions gets temporary AWS credentials through OIDC. The deploy role trusts only `repo:jaemgri/snip:ref:refs/heads/main`, can only assume the CDK bootstrap roles, and lives in its own stack so the app can't change who deploys it.
+- **Keyless CI/CD.** GitHub Actions gets temporary AWS credentials through OIDC. The deploy role trusts only GitHub's ID-based subject for this repo's main branch (repo:jaemgri@…/snip@…:ref:refs/heads/main), so a deleted or renamed repo can't be recreated by someone else to deploy here.
 - **Lazy-loaded charts.** The chart library is split into its own bundle and only loads when a link is opened.
 
 ## API
