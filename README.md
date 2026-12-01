@@ -68,15 +68,18 @@ Dashboard (React, S3 + CloudFront) ──▶ API Gateway + Cognito JWT ──▶
 
 [k6](https://k6.io) script in `loadtest/redirect.js`: 15s warm-up, then 60s at a constant 40 requests/second against the redirect path (under the API's 50 req/s throttle). k6 is detected as a bot, so test traffic doesn't pollute the dashboard.
 
-| Metric | Result |
-| --- | --- |
-| Requests | 2,477 over 75s (steady phase: 40 req/s) |
-| Error rate | 0.00% |
-| p50 latency | 175 ms |
-| p95 latency | 417 ms |
-| p99 latency | 642 ms |
+| Metric | 256 MB Lambda | 1024 MB Lambda |
+| --- | --- | --- |
+| Requests (steady, 40 req/s) | 2,477 | 2,476 |
+| Error rate | 0.00% | 0.00% |
+| p50 latency | 175 ms | 171 ms |
+| p90 latency | 336 ms | 258 ms |
+| p95 latency | 417 ms | 390 ms |
+| p99 latency | 642 ms | 573 ms |
 
-<sub>Measured from Tokyo to ap-southeast-2 (Sydney) through CloudFront.</sub>
+<sub>Measured from Tokyo to ap-southeast-2 (Sydney) through CloudFront. The ~140 ms floor is network distance;
+raising Lambda memory (which also raises CPU) cut tail latency, e.g. p90 −23%. Next step for a lower median:
+serve redirects at the edge with CloudFront Functions + KeyValueStore.</sub>
 
 ## Run it
 
