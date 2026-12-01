@@ -196,12 +196,12 @@ export class SnipStack extends cdk.Stack {
 
     // ---------- Lambdas ----------
 
-    const makeFn = (id: string, file: string, environment: Record<string, string>, timeoutSeconds = 5) =>
+    const makeFn = (id: string, file: string, environment: Record<string, string>, timeoutSeconds = 5, memorySize = 256) =>
       new nodejs.NodejsFunction(this, id, {
         entry: path.join(__dirname, `../lambda/${file}`),
         runtime: lambda.Runtime.NODEJS_22_X,
         architecture: lambda.Architecture.ARM_64, // cheaper than x86
-        memorySize: 256,
+        memorySize,
         timeout: cdk.Duration.seconds(timeoutSeconds),
         environment,
         bundling: { minify: true, sourceMap: true },
@@ -215,7 +215,7 @@ export class SnipStack extends cdk.Stack {
     const createLinkFn = makeFn("CreateLinkFn", "create-link.ts", tableEnv);
     const listLinksFn = makeFn("ListLinksFn", "list-links.ts", tableEnv);
     const deleteLinkFn = makeFn("DeleteLinkFn", "delete-link.ts", tableEnv);
-    const redirectFn = makeFn("RedirectFn", "redirect.ts", {
+    const redirectFn = makeFn("RedirectFn", "redirect.ts", { ...as before... }, 5, 1024);
       ...tableEnv,
       CLICK_STREAM_NAME: clickStream.deliveryStreamName,
       DASHBOARD_URL: siteUrl, // visiting the bare short domain goes to the dashboard

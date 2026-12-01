@@ -70,11 +70,11 @@ Dashboard (React, S3 + CloudFront) ──▶ API Gateway + Cognito JWT ──▶
 
 | Metric | Result |
 | --- | --- |
-| Requests | _fill in_ |
-| Error rate | _fill in_ |
-| p50 latency | _fill in_ |
-| p95 latency | _fill in_ |
-| p99 latency | _fill in_ |
+| Requests | 2,477 over 75s (steady phase: 40 req/s) |
+| Error rate | 0.00% |
+| p50 latency | 175 ms |
+| p95 latency | 417 ms |
+| p99 latency | 642 ms |
 
 <sub>Measured from Tokyo to ap-southeast-2 (Sydney) through CloudFront.</sub>
 
