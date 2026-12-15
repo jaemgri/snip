@@ -4,7 +4,7 @@ import type { Api, Bucket, Link, Stats } from "../api";
 
 const RANGES = [7, 30, 90];
 
-export default function StatsPanel({ api, link }: { api: Api; link: Link }) {
+export default function StatsPanel({ api, link, demo = false }: { api: Api; link: Link; demo?: boolean }) {
   const [days, setDays] = useState(30);
   const [stats, setStats] = useState<Stats | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -56,8 +56,8 @@ export default function StatsPanel({ api, link }: { api: Api; link: Link }) {
       {stats && (
         <>
           <div className="kpis">
-            <Kpi label={`Human clicks, last ${days}d`} value={inRange} />
-            <Kpi label="All-time clicks (incl. bots)" value={stats.totalClicks} />
+            <Kpi label={demo ? `Clicks in chart, last ${days}d (incl. sample)` : `Human clicks, last ${days}d`} value={inRange} />
+            <Kpi label={demo ? "Real clicks recorded, all-time" : "All-time clicks (incl. bots)"} value={stats.totalClicks} />
             <Kpi label="Top source" text={stats.referrer[0]?.label ?? "None yet"} />
           </div>
 

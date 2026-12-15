@@ -96,8 +96,8 @@ function DemoDashboard({ config, onSignIn }: { config: AppConfig; onSignIn: () =
         <div className="demo-banner">
           <span className="pill">Live demo</span>
           <span>
-            Read-only view of real short links and their clicks. Open a link to watch your own click show up about a
-            minute later.
+            Read-only view of real short links. Charts include labelled sample traffic alongside real clicks: open a
+            link and your own click shows up about a minute later.
           </span>
         </div>
       }
@@ -183,7 +183,7 @@ function Workspace({
         <section className="col">
           {selectedLink ? (
             <Suspense fallback={<div className="card empty muted">Loading charts…</div>}>
-              <StatsPanel key={selectedLink.code} api={api} link={selectedLink} />
+              <StatsPanel key={selectedLink.code} api={api} link={selectedLink} demo={readOnly} />
             </Suspense>
           ) : (
             <div className="card empty">
