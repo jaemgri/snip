@@ -321,9 +321,10 @@ export class SnipStack extends cdk.Stack {
     const stage = api.defaultStage?.node.defaultChild as apigw.CfnStage;
     stage.defaultRouteSettings = { throttlingRateLimit: 50, throttlingBurstLimit: 100 };
     // The public demo runs Athena queries, so it gets a much tighter limit.
+    // routeSettings is passed to CloudFormation as raw JSON, so the keys must be PascalCase.
     stage.routeSettings = {
-      "GET /demo/links": { throttlingRateLimit: 5, throttlingBurstLimit: 10 },
-      "GET /demo/links/{code}/stats": { throttlingRateLimit: 2, throttlingBurstLimit: 5 },
+      "GET /demo/links": { ThrottlingRateLimit: 5, ThrottlingBurstLimit: 10 },
+      "GET /demo/links/{code}/stats": { ThrottlingRateLimit: 2, ThrottlingBurstLimit: 5 },
     };
 
     // ---------- CloudFront in front of redirects ----------
@@ -386,6 +387,8 @@ export class SnipStack extends cdk.Stack {
         ],
         distribution: site,
         distributionPaths: ["/*"],
+        // Keep old hashed JS/CSS files, so a browser holding a cached index.html still loads.
+        prune: false,
       });
     } else {
       cdk.Annotations.of(this).addWarning("web/dist not found: run `npm run build:web` before deploying the dashboard.");
