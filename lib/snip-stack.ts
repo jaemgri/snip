@@ -27,6 +27,10 @@ export interface SnipStackProps extends cdk.StackProps {
   domainName?: string;
   /** ACM certificate for domainName. CloudFront requires it to be in us-east-1. */
   certificateArn?: string;
+  /** Short codes shown in the public read-only demo, e.g. ["demo"]. */
+  demoCodes?: string[];
+  /** Cognito sub of the user who owns the demo links. The demo stays off until this is set. */
+  demoOwner?: string;
 }
 
 const ATHENA_WORKGROUP = "snip";
@@ -245,30 +249,43 @@ export class SnipStack extends cdk.Stack {
 
     // Athena runs queries with the caller's permissions: it needs the workgroup,
     // the Glue table definition, read access to clicks/ and write access for results.
-    statsFn.addToRolePolicy(
-      new iam.PolicyStatement({
-        actions: ["athena:StartQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults"],
-        resources: [this.formatArn({ service: "athena", resource: "workgroup", resourceName: ATHENA_WORKGROUP })],
-      }),
+    const grantAthena = (fn: lambda.IFunction) => {
+      fn.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ["athena:StartQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults"],
+          resources: [this.formatArn({ service: "athena", resource: "workgroup", resourceName: ATHENA_WORKGROUP })],
+        }),
+      );
+      fn.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ["glue:GetDatabase", "glue:GetTable", "glue:GetPartitions"],
+          resources: [
+            this.formatArn({ service: "glue", resource: "catalog" }),
+            this.formatArn({ service: "glue", resource: "database", resourceName: ATHENA_DATABASE }),
+            this.formatArn({ service: "glue", resource: "table", resourceName: `${ATHENA_DATABASE}/clicks` }),
+          ],
+        }),
+      );
+      analyticsBucket.grantRead(fn);
+      analyticsBucket.grantPut(fn, "athena-results/*");
+      fn.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ["s3:GetBucketLocation", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"],
+          resources: [analyticsBucket.bucketArn, analyticsBucket.arnForObjects("athena-results/*")],
+        }),
+      );
+    };
+    grantAthena(statsFn);
+
+    // Public, read-only demo: only the codes listed in demoCodes, results cached for 5 minutes.
+    const demoFn = makeFn(
+      "DemoFn",
+      "demo.ts",
+      { ...tableEnv, ATHENA_WORKGROUP, ATHENA_DATABASE, DEMO_CODES: (props.demoCodes ?? []).join(","), DEMO_OWNER: props.demoOwner ?? "" },
+      28,
     );
-    statsFn.addToRolePolicy(
-      new iam.PolicyStatement({
-        actions: ["glue:GetDatabase", "glue:GetTable", "glue:GetPartitions"],
-        resources: [
-          this.formatArn({ service: "glue", resource: "catalog" }),
-          this.formatArn({ service: "glue", resource: "database", resourceName: ATHENA_DATABASE }),
-          this.formatArn({ service: "glue", resource: "table", resourceName: `${ATHENA_DATABASE}/clicks` }),
-        ],
-      }),
-    );
-    analyticsBucket.grantRead(statsFn);
-    analyticsBucket.grantPut(statsFn, "athena-results/*");
-    statsFn.addToRolePolicy(
-      new iam.PolicyStatement({
-        actions: ["s3:GetBucketLocation", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"],
-        resources: [analyticsBucket.bucketArn, analyticsBucket.arnForObjects("athena-results/*")],
-      }),
-    );
+    links.grant(demoFn, "dynamodb:BatchGetItem");
+    grantAthena(demoFn);
 
     // ---------- HTTP API ----------
 
@@ -295,12 +312,19 @@ export class SnipStack extends cdk.Stack {
     route("/links", apigw.HttpMethod.GET, listLinksFn, "ListLinksInt", true);
     route("/links/{code}", apigw.HttpMethod.DELETE, deleteLinkFn, "DeleteLinkInt", true);
     route("/links/{code}/stats", apigw.HttpMethod.GET, statsFn, "StatsInt", true);
+    route("/demo/links", apigw.HttpMethod.GET, demoFn, "DemoLinksInt", false); // public, read-only
+    route("/demo/links/{code}/stats", apigw.HttpMethod.GET, demoFn, "DemoStatsInt", false); // public, read-only
     route("/{code}", apigw.HttpMethod.GET, redirectFn, "RedirectInt", false); // public
     route("/", apigw.HttpMethod.GET, redirectFn, "RootInt", false); // public, sends people to the dashboard
 
     // Basic abuse protection until WAF is added.
     const stage = api.defaultStage?.node.defaultChild as apigw.CfnStage;
     stage.defaultRouteSettings = { throttlingRateLimit: 50, throttlingBurstLimit: 100 };
+    // The public demo runs Athena queries, so it gets a much tighter limit.
+    stage.routeSettings = {
+      "GET /demo/links": { throttlingRateLimit: 5, throttlingBurstLimit: 10 },
+      "GET /demo/links/{code}/stats": { throttlingRateLimit: 2, throttlingBurstLimit: 5 },
+    };
 
     // ---------- CloudFront in front of redirects ----------
 
@@ -341,6 +365,7 @@ export class SnipStack extends cdk.Stack {
     const shortBaseUrl = customDomain ? `https://${customDomain}` : `https://${linksCdn.distributionDomainName}`;
     createLinkFn.addEnvironment("SHORT_BASE_URL", shortBaseUrl);
     listLinksFn.addEnvironment("SHORT_BASE_URL", shortBaseUrl);
+    demoFn.addEnvironment("SHORT_BASE_URL", shortBaseUrl);
 
     // ---------- Deploy the dashboard ----------
 

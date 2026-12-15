@@ -17,6 +17,13 @@ new SnipStack(app, "SnipStack", {
   // Optional custom short domain: `-c domainName=snp.to -c certificateArn=arn:aws:acm:us-east-1:...`
   domainName: app.node.tryGetContext("domainName"),
   certificateArn: app.node.tryGetContext("certificateArn"),
+  // Links shown in the public demo at /demo (comma-separated in cdk.json)
+  demoCodes: String(app.node.tryGetContext("demoCodes") ?? "")
+    .split(",")
+    .map((c: string) => c.trim())
+    .filter(Boolean),
+  // Your Cognito user id: only your links can appear in the demo
+  demoOwner: app.node.tryGetContext("demoOwner") || undefined,
 });
 
 // Deployed once from your laptop; afterwards GitHub Actions deploys SnipStack on every push to main.

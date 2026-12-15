@@ -1,6 +1,6 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useAuth } from "react-oidc-context";
-import { createApi, type Link } from "./api";
+import { createApi, createDemoApi, type Api, type Link } from "./api";
 import type { AppConfig } from "./config";
 import CreateLinkForm from "./components/CreateLinkForm";
 import LinkList from "./components/LinkList";
@@ -9,8 +9,13 @@ import Logo from "./components/Logo";
 // Charts are the heaviest part of the bundle, so they load only when a link is opened.
 const StatsPanel = lazy(() => import("./components/StatsPanel"));
 
+const isDemo = window.location.pathname.replace(/\/+$/, "") === "/demo";
+
 export default function App({ config }: { config: AppConfig }) {
   const auth = useAuth();
+
+  // /demo is public: no sign-in, read-only, real click data.
+  if (isDemo) return <DemoDashboard config={config} onSignIn={() => auth.signinRedirect()} />;
 
   if (auth.isLoading) return <main className="center muted">Loading…</main>;
   if (auth.error) {
@@ -49,9 +54,15 @@ function Landing({ onSignIn }: { onSignIn: () => void }) {
         A serverless link shortener on AWS. Redirects in milliseconds, every click analysed: devices, browsers,
         where people came from, and when.
       </p>
-      <button className="big" onClick={onSignIn}>
-        Sign in or create an account
-      </button>
+      <div className="cta-row">
+        <a className="button big" href="/demo">
+          View live demo
+        </a>
+        <button className="big ghost" onClick={onSignIn}>
+          Sign in or create an account
+        </button>
+      </div>
+      <p className="muted small-text">The demo is read-only and shows real clicks. No sign-up needed.</p>
       <p className="stack-line">Lambda · DynamoDB · API Gateway · Firehose · S3 · Athena · Cognito · CloudFront</p>
     </main>
   );
@@ -60,20 +71,72 @@ function Landing({ onSignIn }: { onSignIn: () => void }) {
 function Dashboard({ config, email, signOut }: { config: AppConfig; email?: string; signOut: () => void }) {
   const auth = useAuth();
   const api = useMemo(() => createApi(config.apiUrl, () => auth.user?.access_token), [config.apiUrl, auth.user]);
+  return (
+    <Workspace
+      api={api}
+      headerRight={
+        <>
+          <span className="muted">{email}</span>
+          <button className="ghost" onClick={signOut}>
+            Sign out
+          </button>
+        </>
+      }
+    />
+  );
+}
 
+function DemoDashboard({ config, onSignIn }: { config: AppConfig; onSignIn: () => void }) {
+  const api = useMemo(() => createDemoApi(config.apiUrl), [config.apiUrl]);
+  return (
+    <Workspace
+      api={api}
+      readOnly
+      banner={
+        <div className="demo-banner">
+          <span className="pill">Live demo</span>
+          <span>
+            Read-only view of real short links and their clicks. Open a link to watch your own click show up about a
+            minute later.
+          </span>
+        </div>
+      }
+      headerRight={
+        <button className="ghost" onClick={onSignIn}>
+          Sign in to make your own
+        </button>
+      }
+    />
+  );
+}
+
+function Workspace({
+  api,
+  readOnly = false,
+  banner,
+  headerRight,
+}: {
+  api: Api;
+  readOnly?: boolean;
+  banner?: ReactNode;
+  headerRight: ReactNode;
+}) {
   const [links, setLinks] = useState<Link[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
-      setLinks(await api.listLinks());
+      const list = await api.listLinks();
+      setLinks(list);
+      // In the demo, open the first link straight away so the charts are the first thing people see.
+      if (readOnly) setSelected((cur) => cur ?? list[0]?.code ?? null);
       setError(null);
     } catch (e) {
       setError((e as Error).message);
       setLinks((prev) => prev ?? []);
     }
-  }, [api]);
+  }, [api, readOnly]);
 
   useEffect(() => {
     refresh();
@@ -96,23 +159,26 @@ function Dashboard({ config, email, signOut }: { config: AppConfig; email?: stri
   return (
     <div className="app">
       <header className="topbar">
-        <div className="brand">
+        <a className="brand" href="/">
           <Logo size={26} />
           <span>snip</span>
-        </div>
-        <div className="user">
-          <span className="muted">{email}</span>
-          <button className="ghost" onClick={signOut}>
-            Sign out
-          </button>
-        </div>
+        </a>
+        <div className="user">{headerRight}</div>
       </header>
+      {banner}
 
       <main className="grid">
         <section className="col">
-          <CreateLinkForm api={api} onCreated={onCreated} />
+          {!readOnly && <CreateLinkForm api={api} onCreated={onCreated} />}
           {error && <p className="error">{error}</p>}
-          <LinkList links={links} selected={selected} onSelect={setSelected} onDelete={onDelete} onRefresh={refresh} />
+          <LinkList
+            links={links}
+            selected={selected}
+            onSelect={setSelected}
+            onDelete={onDelete}
+            onRefresh={refresh}
+            readOnly={readOnly}
+          />
         </section>
         <section className="col">
           {selectedLink ? (

@@ -7,9 +7,10 @@ interface Props {
   onSelect: (code: string) => void;
   onDelete: (code: string) => void;
   onRefresh: () => void;
+  readOnly?: boolean;
 }
 
-export default function LinkList({ links, selected, onSelect, onDelete, onRefresh }: Props) {
+export default function LinkList({ links, selected, onSelect, onDelete, onRefresh, readOnly = false }: Props) {
   const [copied, setCopied] = useState<string | null>(null);
 
   const copy = async (link: Link) => {
@@ -21,14 +22,16 @@ export default function LinkList({ links, selected, onSelect, onDelete, onRefres
   return (
     <div className="card list">
       <div className="list-head">
-        <h2>Your links</h2>
+        <h2>{readOnly ? "Demo links" : "Your links"}</h2>
         <button className="ghost small" onClick={onRefresh}>
           Refresh
         </button>
       </div>
 
       {links === null && <p className="muted">Loading…</p>}
-      {links?.length === 0 && <p className="muted">No links yet. Snip your first one above.</p>}
+      {links?.length === 0 && (
+        <p className="muted">{readOnly ? "No demo links set up yet." : "No links yet. Snip your first one above."}</p>
+      )}
 
       <ul>
         {links?.map((link) => (
@@ -44,9 +47,11 @@ export default function LinkList({ links, selected, onSelect, onDelete, onRefres
               <button className="ghost small" onClick={() => copy(link)}>
                 {copied === link.code ? "Copied" : "Copy"}
               </button>
-              <button className="ghost small danger" onClick={() => onDelete(link.code)} aria-label={`Delete ${link.code}`}>
+              {!readOnly && (
+<button className="ghost small danger" onClick={() => onDelete(link.code)} aria-label={`Delete ${link.code}`}>
                 Delete
               </button>
+)}
             </div>
           </li>
         ))}

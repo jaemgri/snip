@@ -5,7 +5,20 @@
 A serverless link shortener with click analytics, built on AWS with TypeScript and CDK.
 Sign in, shorten a link, share it, and see who clicked: device, browser, OS, country, where they came from, and when.
 
-**Live demo:** https://d1cvf18zny9yi9.cloudfront.net (sign up with your email; it sends a verification code)
+## Demo
+
+### ▶ [Open the live demo](https://d1cvf18zny9yi9.cloudfront.net/demo)
+
+No sign-up needed. The demo is read-only and shows real short links with real click data.
+
+**Try it in 60 seconds**
+
+1. **Open the demo.** The first link's analytics load straight away. That's Athena querying the raw click logs in S3 live, so it takes 3–5 seconds.
+2. **Click a short link.** Press **Copy** on a link and open it in a new tab, or on your phone. You're redirected to the destination.
+3. **Watch your click arrive.** After about a minute (Firehose delivers clicks in one-minute batches), press **Refresh** or switch between 7d / 30d. Your click shows up in the chart with your device, browser, OS and country.
+4. **Make your own links.** Use **Sign in to make your own** (email + verification code).
+
+The public demo only serves links owned by the project account, is read-only, caches results for 5 minutes, and has its own tight rate limit, so it can't be used to run up Athena costs.
 
 ![Dashboard](docs/screenshots/dashboard.png)
 <sub>Screenshot uses sample data.</sub>
@@ -52,6 +65,7 @@ Dashboard (React, S3 + CloudFront) ──▶ API Gateway + Cognito JWT ──▶
 - **Runtime config.** The dashboard reads `config.json`, which CDK writes at deploy time, so the same build works in any AWS account.
 - **CloudFront in front of redirects, with caching off.** Every click still reaches the Lambda (so it's counted), but visitors connect to a nearby edge, and CloudFront adds the visitor's country. A custom origin request policy forwards only `User-Agent`, `Referer` and `CloudFront-Viewer-Country`, never `Host`, which API Gateway needs for itself.
 - **Keyless CI/CD.** GitHub Actions gets temporary AWS credentials through OIDC. The deploy role trusts only GitHub's ID-based subject for this repo's main branch (repo:jaemgri@…/snip@…:ref:refs/heads/main), so a deleted or renamed repo can't be recreated by someone else to deploy here.
+- **A public demo that's safe to share.** `/demo` needs no account. It only serves codes listed in `cdk.json` *and* owned by the configured owner (so nobody can sneak a link onto it by creating the same alias), never returns owner ids, caches Athena results for 5 minutes, and has per-route throttling of 2 req/s.
 - **Lazy-loaded charts.** The chart library is split into its own bundle and only loads when a link is opened.
 
 ## API
@@ -63,6 +77,8 @@ Dashboard (React, S3 + CloudFront) ──▶ API Gateway + Cognito JWT ──▶
 | `GET` | `/links` | JWT | List your links |
 | `DELETE` | `/links/{code}` | JWT | Delete one of your links |
 | `GET` | `/links/{code}/stats?days=30` | JWT | Daily clicks + breakdowns (Athena) |
+| `GET` | `/demo/links` | public | Links in the read-only demo |
+| `GET` | `/demo/links/{code}/stats?days=30` | public | Stats for a demo link (cached 5 min, 2 req/s limit) |
 
 ## Load test
 
@@ -126,6 +142,7 @@ Tear everything down with `npx cdk destroy`.
 - [x] CloudFront in front of redirects (visitor country)
 - [x] GitHub Actions deploy via OIDC (no stored AWS keys)
 - [x] k6 load test
+- [x] Public read-only demo
 - [ ] Custom short domain
 - [ ] WAF rate limiting and Safe Browsing check on new links
 - [ ] QR code for each link

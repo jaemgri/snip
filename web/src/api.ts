@@ -61,3 +61,24 @@ export function createApi(baseUrl: string, getToken: () => string | undefined) {
 }
 
 export type Api = ReturnType<typeof createApi>;
+
+/** Public read-only demo: no token, only the demo endpoints. Writes are disabled. */
+export function createDemoApi(baseUrl: string): Api {
+  const get = async <T,>(path: string): Promise<T> => {
+    const res = await fetch(`${baseUrl}${path}`);
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const message = res.status === 429 ? "The demo is busy, try again in a few seconds" : body.error;
+      throw new ApiError(res.status, message ?? `Request failed (${res.status})`);
+    }
+    return body as T;
+  };
+  const readOnly = () => Promise.reject(new ApiError(403, "The demo is read-only"));
+  return {
+    listLinks: () => get<{ links: Link[] }>("/demo/links").then((r) => r.links),
+    createLink: readOnly,
+    deleteLink: readOnly,
+    stats: (code: string, days: number) =>
+      get<Stats>(`/demo/links/${encodeURIComponent(code)}/stats?days=${days}`),
+  };
+}
