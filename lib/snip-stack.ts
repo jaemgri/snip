@@ -312,8 +312,10 @@ export class SnipStack extends cdk.Stack {
     route("/links", apigw.HttpMethod.GET, listLinksFn, "ListLinksInt", true);
     route("/links/{code}", apigw.HttpMethod.DELETE, deleteLinkFn, "DeleteLinkInt", true);
     route("/links/{code}/stats", apigw.HttpMethod.GET, statsFn, "StatsInt", true);
-    route("/demo/links", apigw.HttpMethod.GET, demoFn, "DemoLinksInt", false); // public, read-only
-    route("/demo/links/{code}/stats", apigw.HttpMethod.GET, demoFn, "DemoStatsInt", false); // public, read-only
+    const demoRoutes = [
+      ...route("/demo/links", apigw.HttpMethod.GET, demoFn, "DemoLinksInt", false), // public, read-only
+      ...route("/demo/links/{code}/stats", apigw.HttpMethod.GET, demoFn, "DemoStatsInt", false), // public, read-only
+    ];
     route("/{code}", apigw.HttpMethod.GET, redirectFn, "RedirectInt", false); // public
     route("/", apigw.HttpMethod.GET, redirectFn, "RootInt", false); // public, sends people to the dashboard
 
@@ -326,6 +328,8 @@ export class SnipStack extends cdk.Stack {
       "GET /demo/links": { ThrottlingRateLimit: 5, ThrottlingBurstLimit: 10 },
       "GET /demo/links/{code}/stats": { ThrottlingRateLimit: 2, ThrottlingBurstLimit: 5 },
     };
+    // Route settings can only be applied to routes that already exist, so create the routes first.
+    for (const r of demoRoutes) stage.addDependency(r.node.defaultChild as apigw.CfnRoute);
 
     // ---------- CloudFront in front of redirects ----------
 
